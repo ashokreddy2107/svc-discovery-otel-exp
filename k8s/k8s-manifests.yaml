@@ -55,7 +55,7 @@ spec:
       serviceAccountName: cluster-service-reporter-sa
       containers:
       - name: cluster-service-reporter
-        image: chashok2107/oss:cluster-service-reporter-v3
+        image: chashok2107/oss:cluster-service-reporter-v4
         imagePullPolicy: IfNotPresent
         envFrom:
         - configMapRef:

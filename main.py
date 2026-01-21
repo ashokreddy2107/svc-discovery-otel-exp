@@ -198,7 +198,7 @@ def collect_and_report():
                 extra={
                     "service_status": "UP" if final_status == 1 else "DOWN",
                     "details": details,
-                    "scraped_metrics": json.dumps(scraped_metrics), # Serialize to string
+                    "scraped_metrics": json.dumps(scraped_data),
                     "k8s.service.name": name,
                     "k8s.namespace.name": namespace
                 }
