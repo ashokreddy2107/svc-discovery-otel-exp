@@ -71,7 +71,13 @@ log_exporter = OTLPLogExporter(endpoint=OTEL_ENDPOINT, insecure=True)
 logger_provider = LoggerProvider(resource=resource)
 logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
 _logs.set_logger_provider(logger_provider)
-otel_logger = logger_provider.get_logger("cluster.service.reporter.data")
+
+# Create a standard Python Logger that sends to OTLP
+otel_log_handler = LoggingHandler(level=logging.INFO, logger_provider=logger_provider)
+otel_logger = logging.getLogger("otlp.data")
+otel_logger.addHandler(otel_log_handler)
+otel_logger.setLevel(logging.INFO)
+otel_logger.propagate = False # Do not print these to stdout/root logger again
 
 
 def get_k8s_client():
