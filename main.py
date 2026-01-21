@@ -4,6 +4,7 @@ import json
 import logging
 import requests
 import schedule
+import threading
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 
@@ -16,6 +17,7 @@ from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExp
 from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
+from opentelemetry.metrics import CallbackOptions, Observation
 
 # Configuration
 CHECK_INTERVAL = int(os.getenv('CHECK_INTERVAL', '60'))
@@ -35,17 +37,32 @@ resource = Resource.create({
     "cluster.name": CLUSTER_NAME
 })
 
+# Global Cache for Status (Msg: Service -> Status)
+# Key: (name, namespace), Value: (status_int, attributes_dict)
+SERVICE_STATUS_CACHE = {}
+CACHE_LOCK = threading.Lock()
+
+def status_gauge_callback(options: CallbackOptions):
+    """Callback to yield observations for the gauge."""
+    observations = []
+    with CACHE_LOCK:
+        for (name, namespace), (status, base_attrs) in SERVICE_STATUS_CACHE.items():
+            observations.append(Observation(status, base_attrs))
+    return observations
+
 # Metrics Provider
 metric_reader = PeriodicExportingMetricReader(
-    OTLPMetricExporter(endpoint=OTEL_ENDPOINT, insecure=True)
+    OTLPMetricExporter(endpoint=OTEL_ENDPOINT, insecure=True),
+    export_interval_millis=CHECK_INTERVAL * 1000 # Align export with check roughly
 )
 meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
 metrics.set_meter_provider(meter_provider)
 meter = metrics.get_meter("cluster.service.reporter")
 
-# Metric Instruments
-service_up_gauge = meter.create_gauge(
+# Metric Instruments - Use ObservableGauge
+meter.create_observable_gauge(
     "k8s_service_status",
+    callbacks=[status_gauge_callback],
     description="1 if service is UP (healthy), 0 otherwise"
 )
 
@@ -116,6 +133,8 @@ def collect_and_report():
 
     try:
         services = v1.list_service_for_all_namespaces()
+        new_cache = {}
+        
         for svc in services.items:
             if svc.metadata.name == "kubernetes":
                 continue
@@ -156,8 +175,8 @@ def collect_and_report():
                 if is_healthy:
                     final_status = 1 # Up
             
-            # 2. Record OTLP Metric
-            service_up_gauge.set(
+            # 2. Update Local Cache for Observable Gauge
+            new_cache[(name, namespace)] = (
                 final_status,
                 {"k8s.service.name": name, "k8s.namespace.name": namespace}
             )
@@ -168,7 +187,6 @@ def collect_and_report():
                 scraped_data = fetch_metrics(cluster_ip, target_port, metrics_path) or {}
             
             # Emit a structured log record for this service
-            # This allows SigNoz to show "Logs" associated with this service
             otel_logger.info(
                 f"Service Check: {name}.{namespace}",
                 extra={
@@ -179,13 +197,21 @@ def collect_and_report():
                     "k8s.namespace.name": namespace
                 }
             )
+        
+        # Atomically update global cache
+        with CACHE_LOCK:
+            SERVICE_STATUS_CACHE.clear()
+            SERVICE_STATUS_CACHE.update(new_cache)
 
     except ApiException as e:
         logger.error(f"K8s API Error: {e}")
 
 def main():
     logger.info(f"OTLP Reporter started. Endpoint: {OTEL_ENDPOINT}")
+    
+    # Initial collection
     collect_and_report()
+    
     schedule.every(CHECK_INTERVAL).seconds.do(collect_and_report)
     while True:
         schedule.run_pending()
